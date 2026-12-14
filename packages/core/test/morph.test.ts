@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { ExistingModel } from "../src/sync/index.js";
-import { buildMorphModel, fetchMorphModels, morph, MorphResponse, type MorphModel } from "../src/sync/providers/morph.js";
+import { buildMorphModel, buildMorphTranscription, fetchMorphModels, morph, MorphResponse, type MorphModel } from "../src/sync/providers/morph.js";
 
 function context(entries: Record<string, ExistingModel>) {
   return { existing: (id: string) => entries[id], authored: (id: string) => entries[id] };
@@ -102,6 +102,7 @@ test("skips OpenRouter aliases, approval-only and unready entries without report
   expect(morph.sourceID(morphModel({ id: "morph-dsv4flash-0731" }))).toBeUndefined();
   expect(morph.sourceID(morphModel({ id: "morph-dsv41flash-abliterated" }))).toBeUndefined();
   expect(morph.sourceID(morphModel({ id: "morph-kimik3-abliterated" }))).toBeUndefined();
+  expect(morph.sourceID(morphModel({ id: "morph-ergo-abliterated" }))).toBeUndefined();
   expect(morph.sourceID(morphModel({ is_ready: false }))).toBeUndefined();
   expect(morph.sourceID(morphModel({ id: "morph-new" }))).toBe("morph-new");
   expect(morph.translateModel(morphModel({ id: "morph-new" }), context({}))).toBeUndefined();
@@ -155,4 +156,36 @@ test("keeps the hand-authored MIME list that the v1 view would collapse", () => 
     v2: () => ({ schema: 2, base_model: "deepseek/deepseek-v4-flash-0731", modalities }),
   });
   expect(translated?.v2Set).toEqual({ modalities });
+});
+
+const transcribeFile = {
+  schema: 2,
+  v2_only: true,
+  base_model: "nvidia/nemotron-3.5-transcribe-30b-a4b",
+  api: { transcriptions: { sdk: { aisdk: "@ai-sdk/openai", opencodeai: "@opencode/ai/providers/openai-compatible/transcriptions" } } },
+  cost: { audio: { input: { unit: "second", price: 0.00004 } } },
+};
+
+test("prices a transcription model per second of audio and keeps the hand-authored file", () => {
+  const translated = morph.translateModel(MorphResponse.parse({ data: [transcribe] }).data[0]!, {
+    ...context({}),
+    v2: (id) => id === "morph-transcribe" ? transcribeFile : undefined,
+  });
+  expect(translated).toEqual({
+    id: "morph-transcribe",
+    v2: { ...transcribeFile, cost: { audio: { input: { unit: "second", price: 0.00005 } } } },
+  });
+});
+
+test("leaves a new transcription model for a hand-authored file", () => {
+  const model = MorphResponse.parse({ data: [transcribe] }).data[0]!;
+  expect(morph.translateModel(model, { ...context({}), v2: () => undefined })).toBeUndefined();
+  expect(morph.sourceID(model)).toBe("morph-transcribe");
+});
+
+test("fails on a transcription entry with a completion price", () => {
+  const model = MorphResponse.parse({
+    data: [{ ...transcribe, output_modalities: [{ type: "transcription", pricing: [{ type: "completion", cost_usd: "0.00001" }] }] }],
+  }).data[0]!;
+  expect(() => buildMorphTranscription(model, transcribeFile)).toThrow("needs exactly an audio prompt price");
 });
